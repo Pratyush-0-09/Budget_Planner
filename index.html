@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#6F4E37">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Planner">
+<title>Notebook Money Planner</title>
+</head>
+<body>
+<div id="scrim" data-act="close-menu"></div>
+<aside id="drawer" aria-hidden="true"><div id="drawer-inner"></div></aside>
+<div id="app"></div>
+<link rel="stylesheet" href="style.css" />
+<script>
+(function () {
+'use strict';
+
+/* ================= constants ================= */
+const KEY = 'nbp-web-v1';
+const DEFAULT_THEME = { bg: '#6F4E37', card: '#F5DEB3', accent: '#A0522D', text: '#4E3524' };
+const DEFAULT_PREFS = { showSaved: true, showInvest: true, showWeekly: true, ruled: true };
+const PRESETS = [
+  { name: 'Coffee', bg: '#6F4E37', card: '#F5DEB3', accent: '#A0522D', text: '#4E3524' },
+  { name: 'Midnight', bg: '#1E2235', card: '#2A2F4A', accent: '#F4B860', text: '#EDEAF7' },
+  { name: 'Sage', bg: '#4F6B58', card: '#EEF1E4', accent: '#C0682D', text: '#2F3E34' },
+  { name: 'Rose', bg: '#8C4A5C', card: '#FBE9EC', accent: '#B83A5A', text: '#4A2430' },
+  { name: 'Paper', bg: '#E9E2D3', card: '#FFFDF7', accent: '#2F6F9F', text: '#2B2B2B' }
+];
+const NAV = [['planner', 'Planner'], ['charts', 'Charts'], ['jars', 'Wish Jars'], ['customize', 'Customize']];
+const TYPES = {
+  income: { label: 'Income', short: 'Income', color: '#16A34A', sign: 1, ph: 'Source (e.g. Salary)' },
+  expense: { label: 'Expense', short: 'Expense', color: '#DC2626', sign: -1, ph: 'What did you spend on?' },
+  saving: { label: 'Saving', short: 'Saving', color: '#2563EB', sign: -1, ph: 'Note (optional)' },
+  investment: { label: 'Investment', short: 'Investment', color: '#EAB308', sign: -1, ph: 'Where? (e.g. Mutual fund)' },
+  withdrawal: { label: 'Savings Withdrawal', short: 'Savings Withdrawal', color: '#0891B2', sign: 1, ph: 'Reason (optional)' }
+};
+const TC_DARK = { income: '#15803D', expense: '#B91C1C', saving: '#1D4ED8', investment: '#B45309', withdrawal: '#0E7490' };
+const TC_LIGHT = { income: '#4ADE80', expense: '#F87171', saving: '#60A5FA', investment: '#FACC15', withdrawal: '#22D3EE' };
+const OLD_MONTH_KEY = /^(\d{4})-(\d{1,2})$/;
+
+const svgI = (d, s) => '<svg width="' + (s || 22) + '" height="' + (s || 22) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>';
+const ICON = {
+  menu: svgI('<path d="M4 6h16M4 12h16M4 18h16"/>'),
+  planner: svgI('<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>'),
+  charts: svgI('<path d="M5 20V10M12 20V4M19 20v-7"/>'),
+  jars: svgI('<rect x="6" y="8" width="12" height="13" rx="3"/><path d="M8 3h8v5H8z"/>'),
+  customize: svgI('<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'),
+  search: svgI('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>', 18)
+};
+
+/* ================= helpers ================= */
+const $ = (s) => document.querySelector(s);
+const pad = (n) => String(n).padStart(2, '0');
+const toISO = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const parseISO = (s) => { const p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); };
+const fmt = (n) => (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (n) => (n < 0 ? '-' : '') + '₹' + fmt(Math.abs(n));
+const fmtDate = (s, o) => parseISO(s).toLocaleDateString('en-US', o);
+const monthYear = (d) => d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+const addMonths = (d, n) => new Date(d.getFullYear(), d.getMonth() + n, 1);
+const compact = (v) => (v >= 1000 ? Math.round(v / 100) / 10 + 'k' : String(Math.round(v)));
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let lastId = 0;
+const uid = () => { lastId = Math.max(lastId + 1, Date.now() * 1000); return lastId; };
+
+const hexToRgb = (hex) => { let h = String(hex).replace('#', ''); if (h.length === 3) h = h.split('').map((c) => c + c).join(''); const n = parseInt(h, 16) || 0; return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+const rgba = (hex, a) => { const c = hexToRgb(hex); return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; };
+const lum = (hex) => { const c = hexToRgb(hex).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+const readable = (bg) => (lum(bg) > 0.3 ? '#2B1D12' : '#FFF8EC');
+
+/* ================= data ================= */
+function cleanTx(arr) {
+  return (Array.isArray(arr) ? arr : []).filter((t) => t && TYPES[t.type] && Number(t.amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(t.date)).map((t) => {
+    const o = { id: t.id != null ? t.id : uid(), type: t.type, name: String(t.name || TYPES[t.type].label), amount: Number(t.amount), date: t.date };
+    if (t.jarId) o.jarId = t.jarId;
+    return o;
+  });
+}
+function cleanJars(arr) {
+  return (Array.isArray(arr) ? arr : []).filter((j) => j && j.name && Number(j.target) > 0).map((j) => ({
+    id: j.id != null ? j.id : uid(), name: String(j.name), target: Number(j.target),
+    monthly: Number(j.monthly) > 0 ? Number(j.monthly) : 0,
+    targetDate: /^\d{4}-\d{2}-\d{2}$/.test(j.targetDate || '') ? j.targetDate : '',
+    archived: !!j.archived, createdAt: j.createdAt || toISO(new Date())
+  }));
+}
+function normalize(d) {
+  d = d || {};
+  return {
+    transactions: cleanTx(d.transactions),
+    months: d.months && typeof d.months === 'object' ? d.months : {},
+    jars: cleanJars(d.jars),
+    affirmation: typeof d.affirmation === 'string' ? d.affirmation : '',
+    theme: Object.assign({}, DEFAULT_THEME, d.theme || {}),
+    prefs: Object.assign({}, DEFAULT_PREFS, d.prefs || {})
+  };
+}
+function readStorage() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } }
+let S = normalize(readStorage());
+let warned = false;
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { if (!warned) { warned = true; alert('Could not save on this device (private browsing or storage full).'); } }
+}
+
+const UI = {
+  page: 'planner', month: new Date(new Date().getFullYear(), new Date().getMonth(), 1), sidebar: false,
+  txType: 'expense', query: '', exact: false, scope: 'month', sort: 'newest', typeFilter: 'all',
+  editAff: false, notice: '', panel: null, importErr: '', importMsg: '', preview: null,
+  useJarId: null, showArchived: false
+};
+
+const monthKey = () => UI.month.getFullYear() + '-' + pad(UI.month.getMonth() + 1);
+const monthLabel = () => UI.month.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+const thisMonthKey = () => toISO(new Date()).slice(0, 7);
+function md(mk) { const m = S.months[mk] || {}; return { savingsTarget: m.savingsTarget != null ? m.savingsTarget : '', investTarget: m.investTarget != null ? m.investTarget : '', goals: Array.isArray(m.goals) ? m.goals : [] }; }
+function setMonth(mk, patch) { S.months[mk] = Object.assign({}, md(mk), patch); save(); }
+
+function calc(mk) {
+  const tx = S.transactions.filter((t) => t.date.startsWith(mk));
+  const sum = (ty) => tx.filter((t) => t.type === ty).reduce((s, t) => s + t.amount, 0);
+  const inc = sum('income'), spent = sum('expense'), dep = sum('saving'), inv = sum('investment'), wd = sum('withdrawal');
+  return { tx: tx, inc: inc, spent: spent, dep: dep, inv: inv, wd: wd, totalIncome: inc + wd, netSaved: dep - wd, balance: inc + wd - spent - dep - inv };
+}
+
+/* ---------- wish jars ---------- */
+function jarStats() {
+  const map = {}, tm = thisMonthKey();
+  S.jars.forEach((j) => { map[j.id] = { saved: 0, thisMonth: 0 }; });
+  S.transactions.forEach((t) => {
+    if (!t.jarId || !map[t.jarId]) return;
+    if (t.type === 'saving') { map[t.jarId].saved += t.amount; if (t.date.startsWith(tm)) map[t.jarId].thisMonth += t.amount; }
+    else if (t.type === 'withdrawal') map[t.jarId].saved -= t.amount;
+  });
+  return map;
+}
+function jarInfo(j, stats) {
+  const s = (stats || jarStats())[j.id] || { saved: 0, thisMonth: 0 };
+  const saved = Math.max(0, s.saved), left = Math.max(0, j.target - saved);
+  const pct = Math.min(100, saved / j.target * 100), done = saved >= j.target;
+  let finish = null, required = null, passed = false;
+  if (!done && j.monthly > 0) {
+    const need = Math.ceil(left / j.monthly);
+    finish = monthYear(addMonths(new Date(), need - 1 + (s.thisMonth >= j.monthly ? 1 : 0)));
+  }
+  if (!done && j.targetDate) {
+    const td = parseISO(j.targetDate), now = new Date();
+    const ml = (td.getFullYear() - now.getFullYear()) * 12 + (td.getMonth() - now.getMonth()) + 1;
+    if (ml <= 0) passed = true; else required = left / ml;
+  }
+  return { saved: saved, rawSaved: s.saved, left: left, pct: pct, done: done, finish: finish, required: required, passed: passed, thisMonth: s.thisMonth };
+}
+
+/* ================= old planner import ================= */
+function parseJsonDeep(v) { let x = v; for (let i = 0; i < 3 && typeof x === 'string'; i++) { try { x = JSON.parse(x); } catch (e) { break; } } return x; }
+function mapOldType(t) {
+  const s = String(t || '').toLowerCase();
+  if (s.indexOf('withdraw') >= 0) return 'withdrawal';
+  if (s.indexOf('sav') === 0) return 'saving';
+  if (s.indexOf('inv') === 0) return 'investment';
+  if (s.indexOf('inc') === 0) return 'income';
+  if (s.indexOf('exp') === 0 || s.indexOf('spen') === 0) return 'expense';
+  return null;
+}
+function normDate(s) { const m = String(s || '').match(/^(\d{4})-(\d{1,2})-(\d{1,2})/); return m ? m[1] + '-' + pad(Number(m[2])) + '-' + pad(Number(m[3])) : null; }
+
+function parseOldDump(dump) {
+  if (!dump || typeof dump !== 'object' || Array.isArray(dump)) return null;
+  const monthKeys = Object.keys(dump).filter((k) => OLD_MONTH_KEY.test(k)).sort((a, b) => { const A = a.split('-').map(Number), B = b.split('-').map(Number); return A[0] - B[0] || A[1] - B[1]; });
+  if (!monthKeys.length) return null;
+  const transactions = [], months = {}, counts = {}, unknownTypes = {}, otherFields = {};
+  let bad = 0, affirmation = '', goalsCount = 0, targetsCount = 0;
+
+  monthKeys.forEach((key) => {
+    const parts = key.split('-').map(Number), mk = parts[0] + '-' + pad(parts[1]);
+    const obj = parseJsonDeep(dump[key]);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+    const list = ['txns', 'transactions', 'entries'].map((k) => obj[k]).find(Array.isArray) || [];
+    list.forEach((e) => {
+      const type = mapOldType(e && e.type), date = normDate(e && e.date), amount = Number(e && e.amount);
+      if (!type) { const l = String(e && e.type); unknownTypes[l] = (unknownTypes[l] || 0) + 1; return; }
+      if (!date || !(amount > 0)) { bad++; return; }
+      const name = String((e && (e.desc || e.name || e.note)) || '').trim() || TYPES[type].label;
+      transactions.push({ id: uid(), type: type, name: name, amount: amount, date: date });
+      counts[type] = (counts[type] || 0) + 1;
+    });
+    const m = { savingsTarget: '', investTarget: '', goals: [] };
+    if (Array.isArray(obj.goals)) obj.goals.forEach((g) => {
+      const text = typeof g === 'string' ? g : String((g && (g.text || g.title || g.name)) || '');
+      if (!text.trim()) return;
+      m.goals.push({ id: uid(), text: text.trim(), completed: !!(g && typeof g === 'object' && (g.done || g.completed || g.checked)) });
+      goalsCount++;
+    });
+    Object.keys(obj).forEach((k) => {
+      if (['txns', 'transactions', 'entries', 'goals'].indexOf(k) >= 0) return;
+      const v = obj[k];
+      if (/affirm/i.test(k) && typeof v === 'string') { if (v.trim()) affirmation = v.trim(); return; }
+      const num = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
+      if (!isNaN(num) && num > 0 && /sav/i.test(k)) { m.savingsTarget = String(num); targetsCount++; }
+      else if (!isNaN(num) && num > 0 && /inv/i.test(k)) { m.investTarget = String(num); targetsCount++; }
+      else if (!isNaN(num) && num === 0 && /sav|inv/i.test(k)) { /* empty target */ }
+      else otherFields[k] = 1;
+    });
+    if (m.goals.length || m.savingsTarget || m.investTarget) months[mk] = m;
+  });
+
+  const otherKeys = [];
+  Object.keys(dump).forEach((k) => {
+    if (OLD_MONTH_KEY.test(k)) return;
+    if (/affirm/i.test(k)) { const v = parseJsonDeep(dump[k]); if (!affirmation && typeof v === 'string' && v.trim()) affirmation = v.trim(); return; }
+    otherKeys.push(k);
+  });
+  const dates = transactions.map((t) => t.date).sort();
+  return { transactions: transactions, months: months, affirmation: affirmation, counts: counts, unknownTypes: unknownTypes, bad: bad, goalsCount: goalsCount, targetsCount: targetsCount, monthCount: monthKeys.length, first: dates[0] || '', last: dates[dates.length - 1] || '', otherKeys: otherKeys, otherFields: Object.keys(otherFields) };
+}
+
+function compactToDump(text) {
+  const lines = String(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length || !/^NBP1$/i.test(lines[0])) return null;
+  const dump = {};
+  const norm = (k) => { const p = String(k).split('-'); return p[0] + '-' + Number(p[1]); };
+  const month = (k) => { const key = norm(k); if (!dump[key] || typeof dump[key] !== 'object') dump[key] = { txns: [] }; return dump[key]; };
+  lines.forEach((line) => {
+    if (/^NBP1$/i.test(line)) return;
+    const parts = line.split('|');
+    if (line.indexOf('#|') === 0) {
+      const mk = parts[1], key = parts[2], raw = parts.slice(3).join('|');
+      let val; try { val = JSON.parse(raw); } catch (e) { val = raw; }
+      if (mk === '*') dump[key] = val; else if (OLD_MONTH_KEY.test(mk)) month(mk)[key] = val;
+      return;
+    }
+    if (parts.length < 4) return;
+    const m = parts[0].match(/^(\d{4})-(\d{1,2})-/);
+    if (!m) return;
+    month(m[1] + '-' + m[2]).txns.push({ date: parts[0], type: parts[1], amount: Number(parts[2]), desc: parts.slice(3).join('|') });
+  });
+  return dump;
+}
+
+function previewOld(old) {
+  const have = {};
+  S.transactions.forEach((t) => { const k = t.date + '|' + t.type + '|' + t.name + '|' + t.amount; have[k] = (have[k] || 0) + 1; });
+  const fresh = []; let already = 0;
+  old.transactions.forEach((t) => {
+    const k = t.date + '|' + t.type + '|' + t.name + '|' + t.amount;
+    if (have[k] > 0) { have[k]--; already++; } else fresh.push(t);
+  });
+  UI.preview = Object.assign({}, old, { fresh: fresh, already: already });
+  UI.importErr = ''; UI.importMsg = '';
+  render();
+}
+
+/* ================= theme ================= */
+function applyTheme() {
+  const t = S.theme, r = document.documentElement.style, dark = lum(t.card) < 0.3;
+  const onBg = readable(t.bg), onAcc = readable(t.accent), set = (k, v) => r.setProperty(k, v);
+  set('--bg', t.bg); set('--card', t.card); set('--accent', t.accent); set('--text', t.text);
+  set('--onbg', onBg); set('--onbg-line', rgba(onBg, 0.4)); set('--onbg-soft', rgba(onBg, 0.14)); set('--onaccent', onAcc);
+  set('--line', rgba(t.text, 0.16)); set('--rule', rgba(t.text, 0.07)); set('--soft', rgba(t.text, 0.07)); set('--muted', rgba(t.text, 0.62));
+  set('--field', dark ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.8)');
+  set('--ring', rgba(t.accent, 0.3)); set('--tape', rgba(t.accent, 0.5));
+  const tc = dark ? TC_LIGHT : TC_DARK;
+  Object.keys(tc).forEach((k) => set('--tc-' + k, tc[k]));
+  set('color-scheme', dark ? 'dark' : 'light');
+  document.body.classList.toggle('ruled', !!S.prefs.ruled);
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.setAttribute('content', t.bg);
+}
+
+/* ================= tap twice ================= */
+let armedKey = null, armedEl = null, armTimer = null;
+function disarm() { if (armedEl) armedEl.classList.remove('armed'); armedKey = null; armedEl = null; clearTimeout(armTimer); }
+function arm(key, el, fn) {
+  const box = el.closest('.armable') || el;
+  if (armedKey === key) { disarm(); fn(); return; }
+  disarm(); armedKey = key; armedEl = box; box.classList.add('armed');
+  armTimer = setTimeout(disarm, 1500);
+}
+
+/* ================= views ================= */
+const ct = (t) => '<div class="ct"><h2 class="hand">' + t + '</h2><span class="uline"></span></div>';
+const tile = (label, value, color, cap) => '<div class="tile" style="border-left:4px solid ' + color + '"><div class="xs mut">' + label + '</div><div class="big">' + value + '</div>' + (cap ? '<div class="xs mut mt8">' + cap + '</div>' : '') + '</div>';
+const mini = (l, v) => '<div class="mini"><div class="xs mut">' + l + '</div><b>' + v + '</b></div>';
+const tgl = (k, label, hint) => '<button class="tgl" role="switch" aria-checked="' + !!S.prefs[k] + '" data-act="pref" data-k="' + k + '"><span><span class="tl">' + label + '</span><span class="th">' + hint + '</span></span><span class="sw ' + (S.prefs[k] ? 'on' : '') + '"><i></i></span></button>';
+
+function view() {
+  let body;
+  if (UI.page === 'planner') body = plannerView();
+  else if (UI.page === 'charts') body = chartsPage();
+  else if (UI.page === 'jars') body = jarsView();
+  else body = customizeView();
+  return '<div class="wrap">' + headerView() + body + '<p class="foot">Notebook Planner • saved on this device</p></div>' + navView();
+}
+
+function headerView() {
+  const dateStr = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  let h = '<div class="top"><button class="menu-btn" data-act="menu" aria-label="Open menu">' + ICON.menu + '</button><div><h1 class="hand">Notebook Money Planner</h1><p>' + dateStr + '</p></div></div>';
+  if (UI.page === 'planner' || UI.page === 'charts') {
+    h += '<div class="monthbar"><div class="mn"><button class="chev" data-act="month-prev" aria-label="Previous month">‹</button><h2 class="hand">' + monthLabel() + '</h2><button class="chev" data-act="month-next" aria-label="Next month">›</button></div><div class="mbtns">' +
+      (UI.page === 'planner' ? '<button class="ghost armable" data-act="reset-month"><span class="lbl">Reset Month</span><span class="lbl2">Tap again to confirm</span></button>' : '') +
+      '<button class="ghost" data-act="page" data-k="customize">Custom</button></div></div>';
+  } else {
+    h += '<div class="pagetitle"><h2 class="hand">' + (UI.page === 'jars' ? 'Wish Jars' : 'Customize') + '</h2><p>' + (UI.page === 'jars' ? 'Save for something specific and add to it every month.' : 'Make the notebook yours. Changes apply instantly.') + '</p></div>';
+  }
+  return h;
+}
+
+function navView() {
+  return '<nav class="tabbar" aria-label="Pages"><div class="tabs">' + NAV.map((n) => '<button class="tab ' + (UI.page === n[0] ? 'on' : '') + '" data-act="page" data-k="' + n[0] + '">' + ICON[n[0]] + '<span>' + n[1] + '</span><i></i></button>').join('') + '</div></nav>';
+}
+
+function renderDrawer() {
+  $('#drawer-inner').innerHTML = '<div class="dh"><h2 class="hand">Options</h2><button class="x" data-act="close-menu" aria-label="Close menu">✕</button></div><div class="db">' +
+    '<p class="cap">Pages</p>' + NAV.map((n) => '<button class="navlink ' + (UI.page === n[0] ? 'on' : '') + '" data-act="page" data-k="' + n[0] + '">' + ICON[n[0]] + ' ' + n[1] + '</button>').join('') +
+    '<p class="cap">Charts</p>' + tgl('showSaved', 'Show savings', 'Blue slice in the pie chart') + tgl('showInvest', 'Show investments', 'Yellow slice in the pie chart') + tgl('showWeekly', 'Weekly spending chart', 'Bar chart under the pie') +
+    '<p class="cap">Page</p>' + tgl('ruled', 'Ruled paper lines', 'Notebook lines on every card') +
+    '<p class="xs mut mt8">Colors and themes live on the Customize page.</p></div>';
+}
+function syncDrawer() {
+  $('#drawer').classList.toggle('open', UI.sidebar);
+  $('#drawer').setAttribute('aria-hidden', String(!UI.sidebar));
+  $('#scrim').classList.toggle('open', UI.sidebar);
+  renderDrawer();
+}
+
+/* ---------- planner ---------- */
+function affirmationView() {
+  if (UI.editAff) return '<div class="aff"><textarea id="f-aff" class="affta hand" rows="2" maxlength="200" placeholder="Write something to keep in sight..." data-enter="save-aff">' + esc(S.affirmation) + '</textarea><div class="affbtns"><button class="btn" data-act="save-aff">Save</button><button class="ghost" data-act="cancel-aff">Cancel</button></div></div>';
+  return '<div class="aff"><p class="hand ' + (S.affirmation ? '' : 'dim') + '">' + (S.affirmation ? '“' + esc(S.affirmation) + '”' : 'Add a monthly affirmation') + '</p><button class="pen" data-act="edit-aff" aria-label="Edit affirmation">✎</button></div>';
+}
+
+function reminderView(mk) {
+  if (mk !== thisMonthKey()) return '';
+  const stats = jarStats();
+  const rem = S.jars.filter((j) => !j.archived && j.monthly > 0).map((j) => ({ j: j, i: jarInfo(j, stats) })).filter((x) => !x.i.done && x.i.thisMonth < x.j.monthly);
+  if (!rem.length) return '';
+  return '<section class="card">' + ct('Wish Jars this month') + rem.slice(0, 3).map((x) => '<div class="row" style="cursor:default"><span class="grow rname">' + esc(x.j.name) + '</span><span class="sm mut">' + money(x.j.monthly - x.i.thisMonth) + ' to add</span></div>').join('') + (rem.length > 3 ? '<p class="xs mut">+ ' + (rem.length - 3) + ' more</p>' : '') + '<button class="soft mt8" data-act="page" data-k="jars">Open Wish Jars</button></section>';
+}
+
+function pieSVG(size, data, centerVal, color) {
+  const total = data.reduce((s, x) => s + x.value, 0), R = 70, W = 26, C = 2 * Math.PI * R;
+  let circles = '', off = 0;
+  if (total > 0) data.forEach((s) => {
+    const len = s.value / total * C;
+    circles += '<circle cx="100" cy="100" r="' + R + '" fill="none" stroke="' + s.color + '" stroke-width="' + W + '" stroke-dasharray="' + len + ' ' + (C - len) + '" stroke-dashoffset="' + (-off) + '" transform="rotate(-90 100 100)"/>';
+    off += len;
+  });
+  return '<svg viewBox="0 0 200 200" style="width:100%;max-width:' + size + 'px;display:block;margin:0 auto"><circle cx="100" cy="100" r="' + R + '" fill="none" style="stroke:var(--soft)" stroke-width="' + W + '"/>' + circles +
+    '<text x="100" y="94" text-anchor="middle" font-size="11" style="fill:var(--muted)">Remaining</text><text x="100" y="114" text-anchor="middle" font-size="15" font-weight="700" style="fill:' + color + '">' + centerVal + '</text></svg>';
+}
+
+function pieBlock(c, size) {
+  const slices = [
+    { name: 'Remaining', value: Math.max(0, c.balance), color: '#16A34A', show: true },
+    { name: 'Spent', value: c.spent, color: '#DC2626', show: true },
+    { name: 'Saved', value: Math.max(0, c.netSaved), color: '#2563EB', show: S.prefs.showSaved },
+    { name: 'Invested', value: c.inv, color: '#EAB308', show: S.prefs.showInvest }
+  ].filter((s) => s.show);
+  const data = slices.filter((s) => s.value > 0);
+  return (data.length ? pieSVG(size, data, money(c.balance), c.balance >= 0 ? 'var(--tc-income)' : 'var(--tc-expense)') : '<p class="empty">Add some entries in the Daily Tracker to see your chart</p>') +
+    '<div class="legend">' + slices.map((s) => '<span><i style="background:' + s.color + '"></i>' + s.name + ' <span class="mut">' + money(s.value) + '</span></span>').join('') + '</div>' +
+    '<p class="xs mut tc mt8">Green = Remaining • Red = Spent • Blue = Saved • Yellow = Invested</p>';
+}
+
+function weeklyBlock(mk, h) {
+  const p = mk.split('-').map(Number), dim = new Date(p[0], p[1], 0).getDate(), weeks = Math.ceil(dim / 7);
+  const arr = []; for (let i = 0; i < weeks; i++) { const s = i * 7 + 1; arr.push({ name: s + '–' + Math.min(dim, s + 6), value: 0 }); }
+  S.transactions.forEach((t) => { if (t.type === 'expense' && t.date.startsWith(mk)) arr[Math.min(weeks - 1, Math.floor((parseISO(t.date).getDate() - 1) / 7))].value += t.amount; });
+  const total = arr.reduce((s, w) => s + w.value, 0);
+  if (!total) return '<p class="empty">No expenses logged in ' + monthLabel() + '</p>';
+  const W = 320, padB = 22, padT = 16, max = Math.max.apply(null, arr.map((w) => w.value)), slot = (W - 20) / weeks, bw = Math.min(46, slot - 12);
+  let out = '<svg viewBox="0 0 ' + W + ' ' + h + '" style="width:100%;display:block">';
+  arr.forEach((w, i) => {
+    const x = 10 + i * slot + (slot - bw) / 2, bh = (h - padB - padT) * (w.value / max), y = h - padB - bh;
+    out += '<rect x="' + x + '" y="' + y + '" width="' + bw + '" height="' + bh + '" rx="6" fill="#DC2626"/>';
+    if (w.value > 0) out += '<text x="' + (x + bw / 2) + '" y="' + (y - 4) + '" text-anchor="middle" font-size="10" style="fill:var(--text)">' + compact(w.value) + '</text>';
+    out += '<text x="' + (x + bw / 2) + '" y="' + (h - 6) + '" text-anchor="middle" font-size="10" style="fill:var(--muted)">' + w.name + '</text>';
+  });
+  return out + '</svg><p class="xs mut tc">Days of the month</p>';
+}
+
+function chartsPage() {
+  const mk = monthKey(), c = calc(mk);
+  return '<section class="card">' + ct('Where your money went') + pieBlock(c, 340) + '</section><section class="card">' + ct('Weekly spending (expenses)') +
+    (S.prefs.showWeekly ? weeklyBlock(mk, 260) : '<div class="tc" style="padding:24px 0"><p class="sm mut mb8">The weekly chart is turned off.</p><button class="btn" data-act="pref" data-k="showWeekly">Turn it on</button></div>') +
+    '</section><p class="xs tc onbg dim">Choose which slices to show in the menu (☰).</p>';
+}
+
+function findData() {
+  const mk = monthKey(), q = UI.query.trim().toLowerCase();
+  const scoped = UI.scope === 'all' ? S.transactions : S.transactions.filter((t) => t.date.startsWith(mk));
+  const match = (t) => { const n = t.name.trim().toLowerCase(); return UI.exact ? n === q : n.indexOf(q) >= 0; };
+  const list = scoped.filter((t) => (UI.typeFilter === 'all' || t.type === UI.typeFilter) && (!q || match(t)));
+  list.sort((a, b) => {
+    if (UI.sort === 'oldest') return a.date.localeCompare(b.date) || a.id - b.id;
+    if (UI.sort === 'highest') return b.amount - a.amount;
+    if (UI.sort === 'lowest') return a.amount - b.amount;
+    if (UI.sort === 'name') return a.name.localeCompare(b.name);
+    return b.date.localeCompare(a.date) || b.id - a.id;
+  });
+  let stats = null;
+  if (q) {
+    const ex = scoped.filter((t) => t.type === 'expense' && match(t)), total = ex.reduce((s, t) => s + t.amount, 0), byDay = {};
+    ex.forEach((t) => { const d = byDay[t.date] || (byDay[t.date] = { date: t.date, count: 0, total: 0 }); d.count++; d.total += t.amount; });
+    const days = Object.keys(byDay).sort().map((k) => byDay[k]);
+    stats = { count: ex.length, total: total, avg: ex.length ? total / ex.length : 0, days: days, max: days.reduce((m, d) => Math.max(m, d.total), 0) };
+  }
+  const tmap = {};
+  scoped.forEach((t) => { if (t.type !== 'expense') return; const k = t.name.trim().toLowerCase(); const o = tmap[k] || (tmap[k] = { label: t.name.trim(), count: 0, total: 0 }); o.count++; o.total += t.amount; });
+  const top = Object.keys(tmap).map((k) => tmap[k]).sort((a, b) => b.count - a.count || b.total - a.total).slice(0, 8);
+  return { q: q, list: list, stats: stats, top: top };
+}
+
+function rowHTML(t, showDate) {
+  const m = TYPES[t.type];
+  return '<div class="row armable" data-act="del-tx" data-id="' + t.id + '"><span class="bar" style="background:' + m.color + '"></span><div class="grow"><div class="rname">' + esc(t.name) + '</div><div class="xs mut sub">' + m.label + (t.jarId ? ' · Wish Jar' : '') + (showDate ? ' · ' + fmtDate(t.date, { month: 'short', day: 'numeric', year: 'numeric' }) : '') + '</div><div class="armhint">Tap again to delete</div></div><div class="amt" style="color:var(--tc-' + t.type + ')">' + (m.sign > 0 ? '+' : '−') + money(t.amount) + '</div></div>';
+}
+
+function resultsHTML(F) {
+  let h = '';
+  if (F.stats) {
+    const s = F.stats, q = esc(UI.query.trim());
+    if (!s.count) h += '<p class="sm">No spending on “' + q + '” ' + (UI.scope === 'month' ? 'in ' + monthLabel() + '. Try “All time” to search every month.' : 'yet.') + '</p>';
+    else h += '<p class="sm b mb8">Spent on “' + q + '” ' + (UI.scope === 'month' ? 'in ' + monthLabel() : 'across all time') + '</p><div class="grid3 mb8">' + mini('Times spent', s.count + '×') + mini('Total', money(s.total)) + mini('Avg / purchase', money(s.avg)) + '</div><p class="xs mut b mb8">Day by day</p><div class="days">' +
+      s.days.map((d) => '<div class="day"><span class="dl">' + fmtDate(d.date, { weekday: 'short', month: 'short', day: 'numeric' }) + '</span><div class="dbar"><i style="width:' + (s.max ? d.total / s.max * 100 : 0) + '%"></i></div><span class="dv">' + money(d.total) + (d.count > 1 ? ' <em>(' + d.count + '×)</em>' : '') + '</span></div>').join('') + '</div>';
+  } else if (F.top.length) {
+    h += '<p class="xs mut mb8">Most frequent expenses in ' + (UI.scope === 'month' ? monthLabel() : 'all time') + ' · tap one to see the breakdown</p><div class="chips">' + F.top.map((t) => '<button class="pill" data-act="top-item" data-name="' + esc(t.label) + '" title="' + money(t.total) + ' total">' + esc(t.label) + ' <b>×' + t.count + '</b></button>').join('') + '</div>';
+  }
+  const n = F.list.length;
+  h = '<div>' + h + '</div>';
+  let body;
+  if (!n) body = '<p class="empty">' + (!S.transactions.length ? 'Nothing logged yet — add your first entry above' : (F.q || UI.typeFilter !== 'all') ? 'No matching entries' : 'Nothing in ' + monthLabel() + '. Switch to “All time” to see ' + S.transactions.length + ' entries from other months.') + '</p>';
+  else if (UI.sort === 'newest' || UI.sort === 'oldest') {
+    const groups = [], idx = {};
+    F.list.forEach((t) => { if (!(t.date in idx)) { idx[t.date] = groups.length; groups.push({ date: t.date, items: [], spent: 0 }); } const g = groups[idx[t.date]]; g.items.push(t); if (t.type === 'expense') g.spent += t.amount; });
+    body = groups.map((g) => '<div class="dayh hand"><span>' + fmtDate(g.date, { weekday: 'short', month: 'short', day: 'numeric' }) + '</span>' + (g.spent > 0 ? '<span class="xs mut" style="font-family:sans-serif">spent ' + money(g.spent) + '</span>' : '') + '</div>' + g.items.map((t) => rowHTML(t, UI.scope === 'all')).join('')).join('');
+  } else body = F.list.map((t) => rowHTML(t, true)).join('');
+  return h + '<div class="lh" style="margin-top:16px"><span>' + n + ' ' + (n === 1 ? 'entry' : 'entries') + (F.q ? ' matching' : '') + '</span>' + (n ? '<span>Tap an entry twice to remove it</span>' : '') + '</div><div class="list">' + body + '</div>';
+}
+function updateResults() { const el = $('#find-results'); if (el) el.innerHTML = resultsHTML(findData()); }
+
+function trackerView() {
+  const t = TYPES[UI.txType];
+  const chips = Object.keys(TYPES).map((k) => '<button class="chip ' + (UI.txType === k ? 'on' : '') + (k === 'investment' ? ' inv' : '') + '" data-act="type" data-k="' + k + '" style="--c:' + TYPES[k].color + '">' + TYPES[k].short + '</button>').join('');
+  const tfs = [['all', 'All']].concat(Object.keys(TYPES).map((k) => [k, TYPES[k].short])).map((x) => '<button class="tf ' + (UI.typeFilter === x[0] ? 'on' : '') + '" data-act="tf" data-k="' + x[0] + '">' + x[1] + '</button>').join('');
+  return '<section class="card">' + ct('Daily Tracker') + '<div class="chips mb8">' + chips + '</div><div class="g-form">' +
+    '<input id="f-name" class="field" type="text" placeholder="' + esc(t.ph) + '" data-enter="add-tx">' +
+    '<input id="f-amount" class="field" type="number" inputmode="decimal" min="0" step="any" placeholder="Amount" data-enter="add-tx">' +
+    '<input id="f-date" class="field" type="date" value="' + toISO(new Date()) + '"><button class="btn" data-act="add-tx">Add</button></div>' +
+    (UI.txType === 'withdrawal' ? '<p class="xs mut mt8">Takes money out of your savings and adds it to this month’s income.</p>' : '') +
+    (UI.notice ? '<p class="xs mt8" style="color:var(--tc-investment)">' + esc(UI.notice) + '</p>' : '') +
+    '<div class="find"><div class="frow"><div class="sbox">' + ICON.search + '<input id="f-q" class="field" type="text" placeholder="Search an item (e.g. tea, auto)..." data-bind="query"><button id="qclear" data-act="qclear" aria-label="Clear search" style="display:' + (UI.query ? 'block' : 'none') + '">✕</button></div>' +
+    '<select class="field" data-bind="sort" aria-label="Sort entries">' + [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['highest', 'Highest amount'], ['lowest', 'Lowest amount'], ['name', 'Name (A–Z)']].map((o) => '<option value="' + o[0] + '"' + (UI.sort === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>' +
+    '<div class="chips mb8" style="align-items:center"><div class="seg"><button class="' + (UI.scope === 'month' ? 'on' : '') + '" data-act="scope" data-k="month">' + monthLabel() + '</button><button class="' + (UI.scope === 'all' ? 'on' : '') + '" data-act="scope" data-k="all">All time</button></div>' + tfs + '</div>' +
+    '<div id="find-results"></div></div></section>';
+}
+
+function goalsView(mk) {
+  const goals = md(mk).goals, done = goals.filter((g) => g.completed).length;
+  return '<section class="card">' + ct('Monthly Goals' + (goals.length ? ' <span class="sm mut" style="font-family:sans-serif;font-weight:400">· ' + done + '/' + goals.length + ' done</span>' : '')) +
+    '<div class="addline"><input id="f-goal" class="field" type="text" placeholder="Add a goal for this month..." data-enter="add-goal"><button class="btn" data-act="add-goal" aria-label="Add goal">+</button></div>' +
+    (goals.length ? goals.map((g) => '<div class="row armable" style="cursor:default"><input type="checkbox" data-bind="goal" data-id="' + g.id + '" ' + (g.completed ? 'checked' : '') + '><div class="grow" data-act="del-goal" data-id="' + g.id + '" style="cursor:pointer;padding:4px 0"><div class="gtxt ' + (g.completed ? 'done' : '') + '">' + esc(g.text) + '</div><div class="armhint">Tap again to delete</div></div></div>').join('') + '<p class="xs mut">Tap a goal’s text twice to remove it</p>' : '<p class="empty" style="padding:12px">No goals yet for ' + monthLabel() + '</p>') + '</section>';
+}
+
+function previewHTML() {
+  const p = UI.preview; if (!p) return '';
+  const range = p.first ? ' (' + fmtDate(p.first, { month: 'short', day: 'numeric', year: 'numeric' }) + ' – ' + fmtDate(p.last, { month: 'short', day: 'numeric', year: 'numeric' }) + ')' : '';
+  const counts = Object.keys(p.counts).map((k) => TYPES[k].short + ': ' + p.counts[k]).join(' · ') || 'No entries';
+  const unk = Object.keys(p.unknownTypes), other = p.otherFields.concat(p.otherKeys), n = p.fresh.length;
+  return '<div class="prev"><p class="sm b mb8">Found in your old planner</p><p class="sm">' + p.transactions.length + ' entries across ' + p.monthCount + (p.monthCount === 1 ? ' month' : ' months') + range + '</p><p class="xs mut">' + counts + '</p><p class="xs mut">' + p.goalsCount + ' goals · ' + p.targetsCount + ' targets' + (p.affirmation ? ' · affirmation' : '') + '</p>' +
+    '<p class="sm mt8">' + n + ' new ' + (n === 1 ? 'entry' : 'entries') + ' will be added' + (p.already ? ', ' + p.already + ' already here will be skipped' : '') + '.</p>' +
+    (unk.length ? '<p class="xs err">Skipped entries with an unrecognised type: ' + unk.map((k) => esc(k) + ' (' + p.unknownTypes[k] + ')').join(', ') + '</p>' : '') +
+    (p.bad ? '<p class="xs err">Skipped ' + p.bad + ' entries with a missing amount or date</p>' : '') +
+    (other.length ? '<p class="xs mut mt8">Not imported: ' + other.slice(0, 8).map((x) => esc(x)).join(', ') + (other.length > 8 ? '…' : '') + '</p>' : '') +
+    '<div class="btnrow"><button class="btn" data-act="apply-old">Add ' + n + ' ' + (n === 1 ? 'entry' : 'entries') + '</button><button class="soft" data-act="cancel-old">Cancel</button></div></div>';
+}
+
+function backupView() {
+  let h = '<div class="backup"><div class="mbtns"><button class="ghost" data-act="panel" data-k="export">Export JSON</button><button class="ghost" data-act="panel" data-k="import">Import JSON</button><button class="ghost armable" data-act="clear-all"><span class="lbl">Clear All</span><span class="lbl2">Tap again to erase everything</span></button></div>';
+  if (UI.panel === 'export') h += '<div class="panel"><p class="sm mb8">Copy this backup and keep it somewhere safe.</p><textarea id="x-export" readonly rows="6" class="field" onfocus="this.select()">' + esc(JSON.stringify(S, null, 2)) + '</textarea><div class="btnrow"><button class="btn" data-act="copy-export">Copy</button><button class="soft" data-act="download-export">Download file</button></div></div>';
+  if (UI.panel === 'import') h += '<div class="panel"><p class="sm mb8">Paste a backup below, or choose a file. Data from your old planner works here too, and you’ll see a preview before anything is added. For this planner’s own backups, importing replaces what’s here now.</p><textarea id="f-import" rows="6" class="field" placeholder="Paste backup text..."></textarea>' +
+    '<div class="btnrow" style="align-items:center"><input type="file" accept=".json,.txt,application/json,text/plain" data-bind="file" class="xs"><button class="btn" data-act="do-import">Import</button><button class="soft s" data-act="read-local">Read old planner from this browser</button></div>' +
+    (UI.importErr ? '<p class="xs err">' + UI.importErr + '</p>' : '') + (UI.importMsg ? '<p class="sm b mt8" style="color:var(--tc-income)">' + esc(UI.importMsg) + '</p>' : '') + previewHTML() + '</div>';
+  return h + '</div>';
+}
+
+function plannerView() {
+  const mk = monthKey(), c = calc(mk), m = md(mk);
+  const savT = parseFloat(m.savingsTarget) || 0, invT = parseFloat(m.investTarget) || 0;
+  const sp = savT > 0 ? Math.min(100, Math.max(0, c.netSaved) / savT * 100) : 0, ip = invT > 0 ? Math.min(100, c.inv / invT * 100) : 0;
+  let h = affirmationView() + reminderView(mk);
+  h += '<section class="card">' + ct('Overview') + '<div class="grid2 mb">' +
+    tile('Total Income', money(c.totalIncome), TYPES.income.color, c.wd > 0 ? 'incl. ' + money(c.wd) + ' from savings' : '') + tile('Total Spent', money(c.spent), TYPES.expense.color) +
+    tile('Total Saved', money(c.netSaved), TYPES.saving.color, c.wd > 0 ? money(c.dep) + ' saved − ' + money(c.wd) + ' withdrawn' : '') + tile('Total Invested', money(c.inv), TYPES.investment.color) + '</div>' +
+    '<div class="grid2 mb"><label><span class="xs mut">Savings Target</span><input id="t-sav" class="field" type="number" inputmode="decimal" min="0" step="any" placeholder="0.00" value="' + esc(m.savingsTarget) + '" data-bind="tsav"></label>' +
+    '<label><span class="xs mut">Investment Target</span><input id="t-inv" class="field" type="number" inputmode="decimal" min="0" step="any" placeholder="0.00" value="' + esc(m.investTarget) + '" data-bind="tinv"></label></div>' +
+    '<div class="balance"><div class="xs mut" style="text-transform:uppercase;letter-spacing:.05em">Remaining Balance</div><div class="v" style="color:' + (c.balance >= 0 ? 'var(--tc-income)' : 'var(--tc-expense)') + '">' + money(c.balance) + '</div><div class="xs mut">What’s left after spending, saving & investing</div></div></section>';
+  h += '<section class="card">' + ct('Savings Progress') + '<div class="pbar"><i style="width:' + sp + '%;background-image:linear-gradient(to right,#7f1d1d,#dc2626,#f97316,#eab308,#22c55e);background-size:' + (sp > 0 ? 10000 / sp : 100) + '% 100%;background-repeat:no-repeat"></i></div>' +
+    '<div class="between sm mt8"><span>' + money(Math.max(0, c.netSaved)) + ' / ' + money(savT) + '</span><b>' + sp.toFixed(1) + '%</b></div>' +
+    ((c.dep > 0 || c.wd > 0) ? '<p class="xs mut">Saved ' + money(c.dep) + (c.wd > 0 ? ' · Withdrawn ' + money(c.wd) : '') + '</p>' : '') +
+    (savT <= 0 ? '<p class="xs mut">Enter a Savings Target in the Overview to track your progress.</p>' : '') +
+    (invT > 0 ? '<div class="mt"><div class="xs mut mb8">Investment progress</div><div class="pbar sl"><i style="width:' + ip + '%;background:#EAB308"></i></div><div class="between xs mt8"><span>' + money(c.inv) + ' / ' + money(invT) + '</span><span>' + ip.toFixed(1) + '%</span></div></div>' : '') + '</section>';
+  h += '<section class="card">' + ct('Charts') + pieBlock(c, 260) + (S.prefs.showWeekly ? '<div class="cap2"><h3 class="hand">Weekly spending (expenses)</h3>' + weeklyBlock(mk, 180) + '</div>' : '') + '</section>';
+  h += trackerView() + goalsView(mk) + backupView();
+  return h;
+}
+
+/* ---------- jars ---------- */
+function jarCard(j, stats) {
+  const i = jarInfo(j, stats), using = UI.useJarId === String(j.id), lines = [];
+  if (!i.done) lines.push(money(i.left) + ' to go');
+  if (i.finish) lines.push('At ' + money(j.monthly) + '/month you’ll finish around ' + i.finish);
+  if (i.required !== null) lines.push('<span style="color:' + (j.monthly > 0 && i.required > j.monthly ? 'var(--tc-expense)' : 'inherit') + '">Needs about ' + money(Math.ceil(i.required)) + '/month to hit ' + monthYear(parseISO(j.targetDate)) + '</span>');
+  if (i.passed) lines.push('<span style="color:var(--tc-expense)">Target date has passed</span>');
+  if (j.monthly > 0) lines.push('This month: ' + money(i.thisMonth) + ' of ' + money(j.monthly) + (i.thisMonth >= j.monthly ? ' ✓' : '') + ' · leave the box empty to add ' + money(j.monthly));
+  const badge = i.done ? '<span class="badge ok">Goal reached</span>' : (j.targetDate ? '<span class="badge">by ' + monthYear(parseISO(j.targetDate)) + '</span>' : '');
+  return '<section class="card"><div class="jhead armable" data-act="jar-del" data-id="' + j.id + '"><div class="jrow"><h3 class="hand jname">' + esc(j.name) + '</h3>' + badge + '</div><div class="armhint">Tap again to delete this jar (its entries stay in your tracker)</div></div>' +
+    '<div class="pbar jb"><i style="width:' + i.pct + '%;background:' + (i.done ? '#16A34A' : 'linear-gradient(90deg,#60A5FA,#2563EB)') + '"></i></div>' +
+    '<div class="between sm mt8"><span>' + money(i.saved) + ' / ' + money(j.target) + '</span><b>' + i.pct.toFixed(1) + '%</b></div><div class="xs mut jl">' + lines.map((l) => '<div>' + l + '</div>').join('') + '</div>' +
+    '<div class="addrow"><input id="f-jamt-' + j.id + '" class="field" type="number" inputmode="decimal" min="0" step="any" placeholder="' + (j.monthly > 0 ? j.monthly : 'Amount') + '" data-enter="jar-add" data-id="' + j.id + '"><button class="btn nw" data-act="jar-add" data-id="' + j.id + '">Add</button></div>' +
+    '<div class="acts">' + (i.rawSaved > 0 ? '<button class="soft s" data-act="jar-use" data-id="' + j.id + '">' + (using ? 'Cancel' : 'Use it') + '</button>' : '') + '<button class="soft s" data-act="jar-archive" data-id="' + j.id + '">Archive</button></div>' +
+    (using ? '<div class="usebox"><p class="xs mut mb8">Takes this amount out of the jar and adds it to this month’s income. Then log what you bought under Expense in the Daily Tracker.</p><div class="addrow" style="margin-top:0"><input id="f-juse" class="field" type="number" inputmode="decimal" min="0" step="any" placeholder="Amount to use" value="' + (Math.round(i.rawSaved * 100) / 100) + '"><button class="btn nw" data-act="jar-withdraw" data-id="' + j.id + '">Withdraw</button></div></div>' : '') + '</section>';
+}
+
+function jarsView() {
+  const stats = jarStats(), active = S.jars.filter((j) => !j.archived), arch = S.jars.filter((j) => j.archived);
+  let h = '';
+  if (active.length) { const tot = active.reduce((a, j) => ({ s: a.s + Math.min(jarInfo(j, stats).saved, j.target), t: a.t + j.target }), { s: 0, t: 0 }); h += '<p class="sm tc onbg mb" style="opacity:.85">Across your jars: ' + money(tot.s) + ' saved of ' + money(tot.t) + '</p>'; }
+  h += active.map((j) => jarCard(j, stats)).join('');
+  if (!active.length) h += '<section class="card">' + ct('No jars yet') + '<p class="sm mut">A jar is a saving goal for one specific thing, like a new phone, a trip or a gift. Create one below, then add to it each month.</p></section>';
+  h += '<section class="card">' + ct('New Jar') + '<div class="g-form"><input id="f-jname" class="field span2" type="text" placeholder="What are you saving for? (e.g. New Phone)" data-enter="add-jar">' +
+    '<label><span class="xs mut">Target amount</span><input id="f-jtarget" class="field" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 60000"></label>' +
+    '<label><span class="xs mut">Monthly amount (optional)</span><input id="f-jmonthly" class="field" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 5000"></label>' +
+    '<label class="span2"><span class="xs mut">Target date (optional)</span><input id="f-jdate" class="field" type="date"></label><button class="btn span2" data-act="add-jar">Create jar</button></div>' +
+    '<p class="xs mut mt8">Adding to a jar logs a Saving entry, so your balance, charts and Savings Progress update too.</p></section>';
+  if (arch.length) {
+    h += '<div class="mb"><button class="ghost" data-act="jar-show-archived">' + (UI.showArchived ? 'Hide' : 'Show') + ' archived (' + arch.length + ')</button></div>';
+    if (UI.showArchived) h += '<section class="card">' + ct('Archived') + arch.map((j) => '<div class="row armable" style="cursor:default"><div class="grow" data-act="jar-del" data-id="' + j.id + '" style="cursor:pointer"><div class="rname">' + esc(j.name) + '</div><div class="xs mut sub">' + money(jarInfo(j, stats).saved) + ' of ' + money(j.target) + '</div><div class="armhint">Tap again to delete</div></div><button class="soft s" data-act="jar-archive" data-id="' + j.id + '">Restore</button></div>').join('') + '</section>';
+  }
+  if (S.jars.length) h += '<p class="xs tc onbg dim">Tap a jar’s name twice to delete it. Its savings entries stay in your tracker.</p>';
+  return h;
+}
+
+/* ---------- customize ---------- */
+function customizeView() {
+  const t = S.theme;
+  const same = (p) => ['bg', 'card', 'accent', 'text'].every((k) => t[k].toLowerCase() === p[k].toLowerCase());
+  const crow = (label, k) => '<label class="crow"><span>' + label + '</span><span class="cr"><span class="hex" id="hex-' + k + '">' + t[k].toUpperCase() + '</span><input type="color" value="' + t[k] + '" data-bind="theme" data-k="' + k + '"></span></label>';
+  return '<section class="card">' + ct('Themes') + '<div class="presets">' + PRESETS.map((p, i) => '<button class="preset ' + (same(p) ? 'on' : '') + '" data-act="preset" data-k="' + i + '" aria-label="' + p.name + ' theme"><span class="sw3"><span style="flex:2;background:' + p.bg + '"></span><span style="flex:2;background:' + p.card + '"></span><span style="flex:1;background:' + p.accent + '"></span></span><span class="n">' + p.name + '</span></button>').join('') + '</div></section>' +
+    '<section class="card">' + ct('Your colors') + crow('Background', 'bg') + crow('Cards', 'card') + crow('Accent', 'accent') + crow('Text', 'text') + '<button class="soft mt" style="width:100%" data-act="reset-theme">Reset Theme</button></section>' +
+    '<section class="card">' + ct('Preview') + '<div class="desk"><p class="hand" style="font-size:1.3rem;font-weight:700;color:var(--onbg)">' + monthLabel() + '</p><p class="sm hand mb8" style="color:var(--onbg);opacity:.75;font-style:italic">“Small steps every month add up.”</p><div class="sheet"><h3 class="hand" style="font-size:1.1rem">Sample card</h3><span class="uline" style="margin:4px 0 12px"></span><div class="grid2 mb8">' + tile('Total Income', '₹25,000.00', TYPES.income.color) + tile('Total Spent', '₹9,400.00', TYPES.expense.color) + '</div><div class="pbar sl mb8"><i style="width:62%;background:var(--accent)"></i></div><div class="btnrow" style="margin-top:0"><span class="btn">Primary</span><span class="soft">Secondary</span></div></div></div></section>' +
+    '<section class="card">' + ct('Paper') + tgl('ruled', 'Ruled paper lines', 'Notebook lines on every card') + '</section>';
+}
+
+/* ================= render ================= */
+function render() {
+  disarm();
+  const keep = {};
+  document.querySelectorAll('#app [id^="f-"]').forEach((el) => { if (el.type !== 'file') keep[el.id] = el.value; });
+  const active = document.activeElement && document.activeElement.id;
+  $('#app').innerHTML = view();
+  Object.keys(keep).forEach((id) => { const el = document.getElementById(id); if (el) el.value = keep[id]; });
+  if (active && active.indexOf('f-') === 0) { const a = document.getElementById(active); if (a && a.focus) a.focus(); }
+  if (UI.page === 'planner') updateResults();
+  applyTheme();
+  renderDrawer();
+}
+const clearField = (id) => { const el = document.getElementById(id); if (el) el.value = ''; };
+
+/* ================= actions ================= */
+const ACTIONS = {
+  menu() { UI.sidebar = true; syncDrawer(); },
+  'close-menu'() { UI.sidebar = false; syncDrawer(); },
+  page(t) { UI.page = t.dataset.k; UI.sidebar = false; syncDrawer(); render(); window.scrollTo(0, 0); },
+  'month-prev'() { UI.month = addMonths(UI.month, -1); render(); },
+  'month-next'() { UI.month = addMonths(UI.month, 1); render(); },
+  'reset-month'(t) { arm('reset-month', t, () => { const mk = monthKey(); S.transactions = S.transactions.filter((x) => !(x.date.startsWith(mk) && !x.jarId)); delete S.months[mk]; save(); render(); }); },
+  'clear-all'(t) { arm('clear-all', t, () => { S.transactions = []; S.months = {}; S.jars = []; S.affirmation = ''; save(); render(); }); },
+  'edit-aff'() { UI.editAff = true; render(); const el = $('#f-aff'); if (el) el.focus(); },
+  'save-aff'() { const el = $('#f-aff'); S.affirmation = el ? el.value.trim() : S.affirmation; UI.editAff = false; save(); render(); },
+  'cancel-aff'() { UI.editAff = false; render(); },
+  type(t) { UI.txType = t.dataset.k; render(); },
+  'add-tx'() {
+    const amount = parseFloat($('#f-amount').value);
+    if (!(amount > 0)) return;
+    const name = $('#f-name').value.trim(), date = $('#f-date').value || toISO(new Date());
+    S.transactions.push({ id: uid(), type: UI.txType, name: name || TYPES[UI.txType].label, amount: amount, date: date });
+    save(); clearField('f-name'); clearField('f-amount'); $('#f-date').value = toISO(new Date());
+    if (!date.startsWith(monthKey())) {
+      UI.notice = 'Added to ' + parseISO(date).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) + '. Use the arrows at the top to view it.';
+      setTimeout(() => { UI.notice = ''; if (UI.page === 'planner') render(); }, 4000);
+    }
+    render();
+  },
+  'del-tx'(t) { const id = t.dataset.id; arm('tx:' + id, t, () => { S.transactions = S.transactions.filter((x) => String(x.id) !== id); save(); render(); }); },
+  qclear() { UI.query = ''; UI.exact = false; clearField('f-q'); render(); },
+  scope(t) { UI.scope = t.dataset.k; render(); },
+  tf(t) { UI.typeFilter = t.dataset.k; render(); },
+  'top-item'(t) { UI.query = t.dataset.name; UI.exact = true; $('#f-q').value = UI.query; render(); },
+  'add-goal'() {
+    const text = $('#f-goal').value.trim(); if (!text) return;
+    const mk = monthKey(), goals = md(mk).goals.slice(); goals.push({ id: uid(), text: text, completed: false });
+    setMonth(mk, { goals: goals }); clearField('f-goal'); render();
+  },
+  'del-goal'(t) { const id = t.dataset.id; arm('goal:' + id, t, () => { const mk = monthKey(); setMonth(mk, { goals: md(mk).goals.filter((g) => String(g.id) !== id) }); render(); }); },
+  pref(t) { const k = t.dataset.k; S.prefs[k] = !S.prefs[k]; save(); render(); },
+  preset(t) { const p = PRESETS[Number(t.dataset.k)]; S.theme = { bg: p.bg, card: p.card, accent: p.accent, text: p.text }; save(); render(); },
+  'reset-theme'() { S.theme = Object.assign({}, DEFAULT_THEME); save(); render(); },
+  /* jars */
+  'add-jar'() {
+    const name = $('#f-jname').value.trim(), target = parseFloat($('#f-jtarget').value), monthly = parseFloat($('#f-jmonthly').value);
+    if (!name || !(target > 0)) return;
+    S.jars.push({ id: uid(), name: name, target: target, monthly: monthly > 0 ? monthly : 0, targetDate: $('#f-jdate').value || '', archived: false, createdAt: toISO(new Date()) });
+    save(); ['f-jname', 'f-jtarget', 'f-jmonthly', 'f-jdate'].forEach(clearField); render();
+  },
+  'jar-add'(t) {
+    const j = S.jars.find((x) => String(x.id) === t.dataset.id); if (!j) return;
+    const inp = document.getElementById('f-jamt-' + j.id), typed = parseFloat(inp && inp.value), amount = typed > 0 ? typed : j.monthly;
+    if (!(amount > 0)) return;
+    S.transactions.push({ id: uid(), type: 'saving', name: j.name, amount: amount, date: toISO(new Date()), jarId: j.id });
+    save(); if (inp) inp.value = ''; render();
+  },
+  'jar-use'(t) { UI.useJarId = UI.useJarId === t.dataset.id ? null : t.dataset.id; render(); },
+  'jar-withdraw'(t) {
+    const j = S.jars.find((x) => String(x.id) === t.dataset.id); if (!j) return;
+    const raw = jarInfo(j).rawSaved, amt = Math.min(parseFloat($('#f-juse').value) || 0, raw);
+    if (!(amt > 0)) return;
+    S.transactions.push({ id: uid(), type: 'withdrawal', name: 'Used: ' + j.name, amount: amt, date: toISO(new Date()), jarId: j.id });
+    if (amt >= raw - 0.005) j.archived = true;
+    UI.useJarId = null; clearField('f-juse'); save(); render();
+  },
+  'jar-archive'(t) { const j = S.jars.find((x) => String(x.id) === t.dataset.id); if (j) { j.archived = !j.archived; save(); render(); } },
+  'jar-del'(t) {
+    const id = t.dataset.id;
+    arm('jar:' + id, t, () => { S.jars = S.jars.filter((j) => String(j.id) !== id); S.transactions.forEach((x) => { if (String(x.jarId) === id) delete x.jarId; }); if (UI.useJarId === id) UI.useJarId = null; save(); render(); });
+  },
+  'jar-show-archived'() { UI.showArchived = !UI.showArchived; render(); },
+  /* backup / import */
+  panel(t) { UI.panel = UI.panel === t.dataset.k ? null : t.dataset.k; UI.importErr = ''; UI.importMsg = ''; UI.preview = null; render(); },
+  'copy-export'(t) {
+    const txt = JSON.stringify(S, null, 2), done = () => { t.textContent = 'Copied!'; setTimeout(() => { t.textContent = 'Copy'; }, 1800); };
+    const fallback = () => { const ta = $('#x-export'); if (!ta) return; ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); try { if (document.execCommand('copy')) done(); } catch (e) {} };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, fallback); else fallback();
+  },
+  'download-export'() {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' }));
+    a.download = 'notebook-planner-backup.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  },
+  'do-import'() {
+    const text = ($('#f-import') || {}).value || '';
+    UI.importErr = ''; UI.importMsg = '';
+    try {
+      const cd = compactToDump(text);
+      if (cd) { const o = parseOldDump(cd); if (!o) throw new Error('bad'); previewOld(o); return; }
+      const d = JSON.parse(text);
+      if (!d || typeof d !== 'object') throw new Error('bad');
+      if (Array.isArray(d.transactions)) { S = normalize(d); save(); UI.importMsg = 'Backup restored.'; UI.preview = null; clearField('f-import'); render(); return; }
+      const old = parseOldDump(d); if (!old) throw new Error('bad');
+      previewOld(old);
+    } catch (e) { UI.importErr = 'That doesn’t look like a valid planner backup.'; render(); }
+  },
+  'read-local'() {
+    const dump = {};
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== KEY) dump[k] = localStorage.getItem(k); }
+    const old = parseOldDump(dump);
+    if (!old) { UI.importErr = 'No old planner data found in this browser. This only works when this file is hosted at the same web address as your old planner.'; UI.importMsg = ''; render(); return; }
+    previewOld(old);
+  },
+  'apply-old'() {
+    const p = UI.preview; if (!p) return;
+    S.transactions = S.transactions.concat(p.fresh);
+    Object.keys(p.months).forEach((mk) => {
+      const om = p.months[mk], cur = md(mk), seen = {};
+      cur.goals.forEach((g) => { seen[String(g.text).trim().toLowerCase()] = 1; });
+      S.months[mk] = {
+        savingsTarget: cur.savingsTarget !== '' ? cur.savingsTarget : om.savingsTarget,
+        investTarget: cur.investTarget !== '' ? cur.investTarget : om.investTarget,
+        goals: cur.goals.concat(om.goals.filter((g) => !seen[g.text.toLowerCase()]))
+      };
+    });
+    if (!S.affirmation && p.affirmation) S.affirmation = p.affirmation;
+    save();
+    UI.importMsg = 'Done! Added ' + p.fresh.length + (p.fresh.length === 1 ? ' entry' : ' entries') + (p.already ? ' (' + p.already + ' were already here)' : '') + '. Use the month arrows to look through them.';
+    UI.preview = null; clearField('f-import'); render();
+  },
+  'cancel-old'() { UI.preview = null; render(); }
+};
+
+/* ================= events ================= */
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-act]'); if (!t) return;
+  const fn = ACTIONS[t.dataset.act]; if (fn) fn(t, e);
+});
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (e.key === 'Escape') { if (UI.sidebar) ACTIONS['close-menu'](); else if (t.id === 'f-aff') ACTIONS['cancel-aff'](); return; }
+  if (e.key === 'Enter' && t.dataset && t.dataset.enter && !e.shiftKey) { e.preventDefault(); const fn = ACTIONS[t.dataset.enter]; if (fn) fn(t, e); }
+});
+document.addEventListener('input', (e) => {
+  const t = e.target, b = t.dataset && t.dataset.bind;
+  if (b === 'query') { UI.query = t.value; UI.exact = false; updateResults(); const c = $('#qclear'); if (c) c.style.display = t.value ? 'block' : 'none'; }
+  else if (b === 'theme') { S.theme[t.dataset.k] = t.value; applyTheme(); save(); const h = $('#hex-' + t.dataset.k); if (h) h.textContent = t.value.toUpperCase(); }
+});
+document.addEventListener('change', (e) => {
+  const t = e.target, b = t.dataset && t.dataset.bind; if (!b) return;
+  const mk = monthKey();
+  if (b === 'sort') { UI.sort = t.value; render(); }
+  else if (b === 'tsav') { setMonth(mk, { savingsTarget: t.value }); render(); }
+  else if (b === 'tinv') { setMonth(mk, { investTarget: t.value }); render(); }
+  else if (b === 'goal') { setMonth(mk, { goals: md(mk).goals.map((g) => (String(g.id) === t.dataset.id ? Object.assign({}, g, { completed: t.checked }) : g)) }); render(); }
+  else if (b === 'file') {
+    const f = t.files && t.files[0]; if (!f) return;
+    const r = new FileReader(); r.onload = () => { const ta = $('#f-import'); if (ta) ta.value = String(r.result); }; r.readAsText(f); t.value = '';
+  }
+});
+
+/* ================= start ================= */
+applyTheme();
+render();
+})();
+</script>
+</body>
+</html>
